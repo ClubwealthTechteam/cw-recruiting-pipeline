@@ -1242,21 +1242,31 @@ function liveZoom_(apps, a, r) {
 
 // ---------- 6. Wednesday reminders ----------
 
+/**
+ * 6 AM on the session day: one reminder per Confirmed applicant. Until 2 PM, anyone who confirms after that run gets
+ * theirs on the next tick (Miguel, 2026-12-09: people who confirmed at 6:12 AM got no reminder). An applicant who
+ * already has a Reminder row for today in the Outbox (queued, sent or cancelled) is never queued twice.
+ */
 function queueReminders_(st) {
   var p = ptParts(new Date());
   var today = todayPT();
-  if (p.dow !== 3 || p.hh < 6 || p.hh >= 14 || st.get('REMINDERS_QUEUED_FOR') === today) return 0;
+  if (p.dow !== 3 || p.hh < 6 || p.hh >= 14) return 0;
+  var late = st.get('REMINDERS_QUEUED_FOR') === today;
   var apps = table_(SH.APPLICANTS);
-  var n = 0;
-  apps.rows.forEach(function (a) {
-    // OLJ applicants get their reminder as an OLJ message (routines/olj_confirm.js), never by email.
-    if (a.Stage === 'Confirmed' && a.Source !== 'OLJ' && ymdOf_(a['Interview Date']) === today && !reminderSentFor_(a) && !onHold(a)) {
-      queueEmail_(st, a, 'Reminder', reminderEmail(today), today);
-      n++;
-    }
+  // OLJ applicants get their reminder as an OLJ message (routines/olj_confirm.js), never by email.
+  var due = apps.rows.filter(function (a) {
+    return a.Stage === 'Confirmed' && a.Source !== 'OLJ' && ymdOf_(a['Interview Date']) === today && !reminderSentFor_(a) && !onHold(a);
   });
-  st.set('REMINDERS_QUEUED_FOR', today);
-  return n;
+  if (late && due.length) {
+    var had = {};
+    table_(SH.OUTBOX).rows.forEach(function (e) {
+      if (e.Type === 'Reminder' && ymdOf_(e['Interview Date']) === today) had[e['Applicant ID']] = true;
+    });
+    due = due.filter(function (a) { return !had[a['Applicant ID']]; });
+  }
+  due.forEach(function (a) { queueEmail_(st, a, 'Reminder', reminderEmail(today), today); });
+  if (!late) st.set('REMINDERS_QUEUED_FOR', today);
+  return due.length;
 }
 
 // ---------- Slack DMs to Am and Camille (Zapier) ----------
